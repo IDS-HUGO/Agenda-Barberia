@@ -24,6 +24,7 @@ import {
   dateToCanonical,
   formatFriendlyDate,
   getTodayCanonical,
+  isBarberWorkingOnDate,
   isValidMexicanPhone,
   minutesToTime12h,
   parseCanonicalDate
@@ -68,6 +69,17 @@ export const ClientBookingPage: React.FC = () => {
     confirmBooking
   } = useClientBooking(config, defaultService);
 
+  const workingBarbersForDate = activeBarbers.filter((b) => isBarberWorkingOnDate(b, selectedDate));
+  const workingBarbersCount = workingBarbersForDate.length;
+  const isSelectedBarberWorking =
+    selectedBarberId === 'any' || workingBarbersForDate.some((b) => b.id === selectedBarberId);
+
+  React.useEffect(() => {
+    if (!isSelectedBarberWorking) {
+      setSelectedBarberId('any');
+    }
+  }, [isSelectedBarberWorking, setSelectedBarberId]);
+
   // Generar los próximos 7 días para selección rápida
   const quickDays = Array.from({ length: 7 }, (_, i) => {
     const today = parseCanonicalDate(getTodayCanonical());
@@ -79,8 +91,11 @@ export const ClientBookingPage: React.FC = () => {
     return { canonical, dayName, dayNumber, isSunday };
   });
 
-  // Saber si el día seleccionado es Domingo
+  // Saber si el día seleccionado es Domingo y horarios configurados
   const isSelectedDateSunday = getDay(parseCanonicalDate(selectedDate)) === 0;
+  const weekdayHoursLabel = `${minutesToTime12h(config.weekdayOpeningMinutes)} – ${minutesToTime12h(config.weekdayClosingMinutes)}`;
+  const sundayHoursLabel = `${minutesToTime12h(config.sundayOpeningMinutes)} – ${minutesToTime12h(config.sundayClosingMinutes)}`;
+  const intervalLabel = config.slotIntervalMinutes || 40;
 
   const handleSelectService = (service: ServiceItem) => {
     setSelectedService(service);
@@ -188,14 +203,14 @@ export const ClientBookingPage: React.FC = () => {
           <div className="mt-4 pt-4 border-t border-[#1F2937]/80 flex flex-wrap items-center justify-center gap-2 sm:gap-3 text-xs">
             <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#090B0E] border border-[#1F2937] text-[#D1D5DB]">
               <Clock className="w-3.5 h-3.5 text-[#76C81C]" />
-              <span><strong>Lun a Sáb:</strong> 9:30 AM – 7:00 PM</span>
+              <span><strong>Lun a Sáb:</strong> {weekdayHoursLabel}</span>
             </div>
             <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#090B0E] border border-[#1F2937] text-[#D1D5DB]">
               <Clock className="w-3.5 h-3.5 text-[#F59E0B]" />
-              <span><strong>Domingos:</strong> 9:30 AM – 3:00 PM</span>
+              <span><strong>Domingos:</strong> {sundayHoursLabel}</span>
             </div>
             <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#76C81C]/10 border border-[#76C81C]/30 text-[#8CE026] font-extrabold">
-              <span>⚡ {activeBarbersCount} {activeBarbersCount === 1 ? 'Barbero' : 'Barberos'} en paralelo (40 min)</span>
+              <span>⚡ {activeBarbersCount} {activeBarbersCount === 1 ? 'Barbero' : 'Barberos'} en paralelo ({intervalLabel} min)</span>
             </div>
           </div>
         </div>
@@ -388,8 +403,8 @@ export const ClientBookingPage: React.FC = () => {
                 <Clock className="w-3.5 h-3.5 text-[#76C81C]" />
                 <span>
                   {isSelectedDateSunday
-                    ? 'Horario Domingo: 9:30 AM a 3:00 PM'
-                    : 'Horario Lunes a Sábado: 9:30 AM a 7:00 PM'}
+                    ? `Horario Domingo: ${sundayHoursLabel}`
+                    : `Horario Lunes a Sábado: ${weekdayHoursLabel}`}
                 </span>
               </div>
             </div>
@@ -401,7 +416,7 @@ export const ClientBookingPage: React.FC = () => {
                   <Users className="w-4 h-4 text-[#76C81C]" />
                   ¿Con quién te gustaría atenderte?
                 </span>
-                <span className="text-[#76C81C] font-semibold text-[11px]">{activeBarbersCount} {activeBarbersCount === 1 ? 'silla activa' : 'sillas en simultáneo'}</span>
+                <span className="text-[#76C81C] font-semibold text-[11px]">{workingBarbersCount} {workingBarbersCount === 1 ? 'silla disponible hoy' : 'sillas disponibles'}</span>
               </div>
               <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2">
                 <button
@@ -415,20 +430,26 @@ export const ClientBookingPage: React.FC = () => {
                 >
                   ⚡ Cualquiera libre
                 </button>
-                {(config.barbers || []).filter((b) => b.isActive).map((barber) => (
-                  <button
-                    key={barber.id}
-                    type="button"
-                    onClick={() => setSelectedBarberId(barber.id)}
-                    className={`min-h-[44px] px-3 py-2 rounded-xl text-xs font-bold border transition-all text-center ${
-                      selectedBarberId === barber.id
-                        ? 'bg-[#76C81C] text-black border-[#8CE026] shadow-sm'
-                        : 'bg-[#12161D] text-[#D1D5DB] border-[#1F2937] hover:bg-[#1A202C]'
-                    }`}
-                  >
-                    💈 {barber.name}
-                  </button>
-                ))}
+                {activeBarbers.map((barber) => {
+                  const worksToday = isBarberWorkingOnDate(barber, selectedDate);
+                  return (
+                    <button
+                      key={barber.id}
+                      type="button"
+                      disabled={!worksToday}
+                      onClick={() => worksToday && setSelectedBarberId(barber.id)}
+                      className={`min-h-[44px] px-3 py-2 rounded-xl text-xs font-bold border transition-all text-center ${
+                        !worksToday
+                          ? 'bg-[#0E1218] text-[#64748B] border-[#1F2937] opacity-60 cursor-not-allowed'
+                          : selectedBarberId === barber.id
+                          ? 'bg-[#76C81C] text-black border-[#8CE026] shadow-sm'
+                          : 'bg-[#12161D] text-[#D1D5DB] border-[#1F2937] hover:bg-[#1A202C]'
+                      }`}
+                    >
+                      💈 {barber.name} {!worksToday && <span className="block text-[9px] font-normal">(Descansa)</span>}
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
@@ -451,7 +472,7 @@ export const ClientBookingPage: React.FC = () => {
               {isLoadingSlots ? (
                 <div className="py-12 text-center text-[#94A3B8]">
                   <div className="inline-block w-8 h-8 border-2 border-[#76C81C] border-t-transparent rounded-full animate-spin mb-3" />
-                  <p className="text-sm">Consultando disponibilidad de los 3 barberos...</p>
+                  <p className="text-sm">Consultando disponibilidad de {workingBarbersCount} {workingBarbersCount === 1 ? 'barbero' : 'barberos'}...</p>
                 </div>
               ) : slots.length === 0 ? (
                 <div className="p-8 text-center bg-[#12161D] border border-[#1F2937] rounded-3xl text-[#94A3B8]">
@@ -661,7 +682,7 @@ export const ClientBookingPage: React.FC = () => {
       <footer className="py-6 border-t border-[#1F2937] text-center text-xs text-[#64748B]">
         <p>© {new Date().getFullYear()} BARBER Y SHOPPING — Todos los derechos reservados.</p>
         <p className="text-[11px] mt-1 text-[#475569]">
-          Horarios: Lun-Sáb 9:30 AM - 7:00 PM | Dom 9:30 AM - 3:00 PM • {activeBarbersCount} {activeBarbersCount === 1 ? 'Barbero' : 'Barberos'} en paralelo • Tolerancia 10 min
+          Horarios: Lun-Sáb {weekdayHoursLabel} | Dom {sundayHoursLabel} • {activeBarbersCount} {activeBarbersCount === 1 ? 'Barbero' : 'Barberos'} en paralelo • Tolerancia 10 min
         </p>
       </footer>
     </div>

@@ -6,7 +6,9 @@ import {
   PublicSlot,
   ShopConfig,
   Barber,
-  DEFAULT_BARBERS
+  DEFAULT_BARBERS,
+  ALL_WEEK_DAYS,
+  WEEK_DAYS_META
 } from './models';
 
 /**
@@ -101,6 +103,63 @@ export function generateFolio(): string {
 }
 
 /**
+ * Normaliza un número telefónico mexicano a 10 dígitos locales (sin +52 / 521).
+ */
+export function extractMexicanTenDigits(rawPhone: string): string {
+  const digits = (rawPhone || '').replace(/\D/g, '');
+  if (digits.length === 13 && digits.startsWith('521')) {
+    return digits.slice(3);
+  }
+  if (digits.length === 12 && digits.startsWith('52')) {
+    return digits.slice(2);
+  }
+  return digits.slice(-10);
+}
+
+/**
+ * Indica si un barbero está activo y programado para trabajar en una fecha específica.
+ */
+export function isBarberWorkingOnDate(barber: Barber, dateStr: string): boolean {
+  if (!barber.isActive) return false;
+  if (!barber.workDays || barber.workDays.length === 0) {
+    // Si tiene array explícito vacío, no trabaja ningún día; si es undefined, trabaja todos
+    return barber.workDays === undefined;
+  }
+  const dayOfWeek = parseCanonicalDate(dateStr).getDay();
+  return barber.workDays.includes(dayOfWeek);
+}
+
+/**
+ * Devuelve un resumen legible de los días que trabaja un barbero (ej. "Lun a Dom", "Sáb, Dom").
+ */
+export function formatBarberWorkDays(workDays?: number[]): string {
+  const days = workDays === undefined ? ALL_WEEK_DAYS : workDays;
+  if (days.length === 0) return 'Sin días asignados';
+  if (days.length === 7) return 'Todos los días';
+  return WEEK_DAYS_META.filter((d) => days.includes(d.day))
+    .map((d) => d.label)
+    .join(', ');
+}
+
+/**
+ * Genera la lista de horarios de inicio válidos para una fecha y duración dadas.
+ */
+export function generateTimeSlotOptions(
+  dateStr: string,
+  config: ShopConfig,
+  durationMinutes?: number
+): number[] {
+  const { openingMinutes, closingMinutes } = getScheduleHoursForDate(dateStr, config);
+  const step = Math.max(10, config.slotIntervalMinutes || 40);
+  const requiredDuration = Math.max(10, durationMinutes || step);
+  const options: number[] = [];
+  for (let mins = openingMinutes; mins + requiredDuration <= closingMinutes; mins += step) {
+    options.push(mins);
+  }
+  return options;
+}
+
+/**
  * Valida teléfono mexicano de 10 dígitos numéricos
  */
 export function isValidMexicanPhone(phone: string): boolean {
@@ -160,9 +219,8 @@ export function calculateScheduleSlots(
   const { openingMinutes, closingMinutes } = getScheduleHoursForDate(date, config);
   const stepInterval = config.slotIntervalMinutes || 40;
 
-  const activeBarbers = (config.barbers && config.barbers.length > 0 ? config.barbers : DEFAULT_BARBERS).filter(
-    (b) => b.isActive
-  );
+  const allBarbers = config.barbers && config.barbers.length > 0 ? config.barbers : DEFAULT_BARBERS;
+  const workingBarbers = allBarbers.filter((b) => isBarberWorkingOnDate(b, date));
 
   // Filtrar citas activas para esta fecha (excluyendo canceladas)
   const activeAppointments = appointments.filter(
@@ -218,10 +276,10 @@ export function calculateScheduleSlots(
       continue;
     }
 
-    // 3. Evaluar disponibilidad por cada uno de los 3 barberos
+    // 3. Evaluar disponibilidad por cada barbero que trabaja ese día
     const targetBarbers = filterBarberId
-      ? activeBarbers.filter((b) => b.id === filterBarberId)
-      : activeBarbers;
+      ? workingBarbers.filter((b) => b.id === filterBarberId)
+      : workingBarbers;
 
     const freeBarbers: Barber[] = [];
 
@@ -263,7 +321,7 @@ export function calculateScheduleSlots(
         appointments: slotAppointments
       });
     } else {
-      // 5. Todos los barberos evaluados están ocupados o bloqueados
+      // 5. Todos los barberos evaluados están ocupados, bloqueados o en descanso semanal
       const matchingBlock = activeBlocks.find(
         (b) =>
           (!b.barberId || (filterBarberId && b.barberId === filterBarberId)) &&
@@ -271,7 +329,8 @@ export function calculateScheduleSlots(
           requiredEnd > b.startMinutes
       );
 
-      const isBlocked = matchingBlock !== undefined && slotAppointments.length === 0;
+      const isDayOff = targetBarbers.length === 0 && slotAppointments.length === 0;
+      const isBlocked = (matchingBlock !== undefined && slotAppointments.length === 0) || isDayOff;
 
       slots.push({
         id: slotId,
@@ -283,7 +342,13 @@ export function calculateScheduleSlots(
         status: isBlocked ? 'blocked' : 'occupied',
         availableBarbersCount: 0,
         freeBarbers: [],
-        occupiedReason: matchingBlock?.reason || (slotAppointments.length > 0 ? 'Cita programada' : 'Todos los barberos ocupados'),
+        occupiedReason:
+          matchingBlock?.reason ||
+          (isDayOff
+            ? 'Día de descanso programado'
+            : slotAppointments.length > 0
+            ? 'Cita programada'
+            : 'Todos los barberos ocupados'),
         appointment: slotAppointments[0],
         appointments: slotAppointments
       });

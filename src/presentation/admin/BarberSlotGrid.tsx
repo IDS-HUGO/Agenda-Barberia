@@ -16,15 +16,16 @@ import {
   X,
   Scissors
 } from 'lucide-react';
-import { Appointment, BlockedSlot, PublicSlot } from '../../domain/models';
+import { Appointment, Barber, BlockedSlot, PublicSlot } from '../../domain/models';
 import { minutesToTime12h, formatFriendlyDate, getCurrentDayMinutes, getTodayCanonical } from '../../domain/scheduleEngine';
-import { buildBarberToClientWhatsAppUrl } from '../../infrastructure/whatsappService';
+import { buildBarberReminderWhatsAppUrl, buildBarberToClientWhatsAppUrl, buildNotifyBarberWhatsAppUrl } from '../../infrastructure/whatsappService';
 import { useToast } from '../shared/ToastProvider';
 
 interface BarberSlotGridProps {
   slots: PublicSlot[];
   appointments: Appointment[];
   blockedSlots: BlockedSlot[];
+  barbers?: Barber[];
   onOpenWalkInForSlot: (slot: PublicSlot) => void;
   onMarkCompleted: (id: string) => Promise<void>;
   onCancelAppointment: (id: string, folio?: string) => Promise<void>;
@@ -36,6 +37,7 @@ export const BarberSlotGrid: React.FC<BarberSlotGridProps> = ({
   slots,
   appointments,
   blockedSlots,
+  barbers = [],
   onOpenWalkInForSlot,
   onMarkCompleted,
   onCancelAppointment,
@@ -157,6 +159,16 @@ export const BarberSlotGrid: React.FC<BarberSlotGridProps> = ({
                   {slotApps.map((app) => {
                     const isCompleted = app.status === 'completed';
                     const whatsappUrl = buildBarberToClientWhatsAppUrl(app);
+                    const reminderUrl = buildBarberReminderWhatsAppUrl(app);
+                    const hasValidPhone = Boolean(app.clientPhone && app.clientPhone !== '0000000000');
+                    const matchedBarber = barbers.find(
+                      (b) =>
+                        b.id === app.barberId ||
+                        b.name.toLowerCase() === (app.barberName || '').toLowerCase()
+                    );
+                    const notifyBarberUrl = matchedBarber?.phone
+                      ? buildNotifyBarberWhatsAppUrl(app, matchedBarber.phone)
+                      : null;
                     const isToday = slot.date === getTodayCanonical();
                     const currentMins = getCurrentDayMinutes();
 
@@ -258,8 +270,34 @@ export const BarberSlotGrid: React.FC<BarberSlotGridProps> = ({
 
                           {/* Acciones Rápidas */}
                           <div className="flex items-center gap-2 shrink-0 justify-end pt-2 sm:pt-0 border-t sm:border-t-0 border-[#1F2937]/50 flex-wrap">
-                            {!isCompleted ? (
+                                {!isCompleted ? (
                               <>
+                                {notifyBarberUrl && (
+                                  <a
+                                    href={notifyBarberUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="min-h-[44px] px-3 py-2 rounded-xl bg-[#76C81C]/15 hover:bg-[#76C81C]/25 text-[#8CE026] border border-[#76C81C]/40 text-xs font-bold flex items-center gap-1.5 transition-all active:scale-95"
+                                    title={`Notificar a ${app.barberName || 'barbero'} por WhatsApp`}
+                                  >
+                                    <Scissors className="w-3.5 h-3.5" />
+                                    <span className="hidden sm:inline">Avisar {app.barberName || 'Barbero'}</span>
+                                  </a>
+                                )}
+
+                                {hasValidPhone && (
+                                  <a
+                                    href={reminderUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="min-h-[44px] px-3 py-2 rounded-xl bg-[#25D366]/15 hover:bg-[#25D366]/25 text-[#25D366] border border-[#25D366]/40 text-xs font-bold flex items-center gap-1.5 transition-all active:scale-95"
+                                    title="Enviar recordatorio por WhatsApp al cliente"
+                                  >
+                                    <MessageCircle className="w-4 h-4" />
+                                    <span className="hidden sm:inline">Recordar</span>
+                                  </a>
+                                )}
+
                                 <button
                                   onClick={() => onMarkCompleted(app.id)}
                                   className="min-h-[44px] px-3.5 py-2 rounded-xl bg-[#10B981] hover:bg-[#059669] text-black font-extrabold text-xs flex items-center gap-1.5 shadow-md transition-all active:scale-95"

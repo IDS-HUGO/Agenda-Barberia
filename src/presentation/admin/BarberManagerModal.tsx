@@ -1,17 +1,19 @@
 import React, { useState } from 'react';
 import { X, Users, UserPlus, CheckCircle2, Moon, Scissors, Trash2, Calendar, AlertCircle } from 'lucide-react';
-import { Barber, BlockedSlot } from '../../domain/models';
+import { ALL_WEEK_DAYS, Barber, BlockedSlot, DEFAULT_SHOP_CONFIG, ShopConfig, WEEK_DAYS_META } from '../../domain/models';
 import { useToast } from '../shared/ToastProvider';
-import { formatFriendlyDate } from '../../domain/scheduleEngine';
+import { formatBarberWorkDays, formatFriendlyDate, getScheduleHoursForDate, getTodayCanonical } from '../../domain/scheduleEngine';
 
 interface BarberManagerModalProps {
   isOpen: boolean;
   onClose: () => void;
   barbers: Barber[];
+  shopConfig?: ShopConfig;
   selectedDate?: string;
   blockedSlots?: BlockedSlot[];
   onToggleActive: (barberId: string) => Promise<void>;
-  onAddBarber: (name: string, color?: string) => Promise<void>;
+  onUpdateWorkDays?: (barberId: string, workDays: number[]) => Promise<void>;
+  onAddBarber: (name: string, color?: string, phone?: string) => Promise<void>;
   onDeleteBarber: (barberId: string) => Promise<void>;
   onBlockSlot?: (startMinutes: number, durationMinutes: number, barberId?: string, reason?: string) => Promise<void>;
   onUnblockSlot?: (id: string) => Promise<void>;
@@ -30,9 +32,11 @@ export const BarberManagerModal: React.FC<BarberManagerModalProps> = ({
   isOpen,
   onClose,
   barbers,
+  shopConfig,
   selectedDate,
   blockedSlots = [],
   onToggleActive,
+  onUpdateWorkDays,
   onAddBarber,
   onDeleteBarber,
   onBlockSlot,
@@ -46,6 +50,12 @@ export const BarberManagerModal: React.FC<BarberManagerModalProps> = ({
   // Estado para descanso de fecha específica
   const [dayOffBarberId, setDayOffBarberId] = useState<string>(barbers[0]?.id || '');
   const [isBlockingDay, setIsBlockingDay] = useState(false);
+
+  React.useEffect(() => {
+    if (barbers.length > 0 && !barbers.some((b) => b.id === dayOffBarberId)) {
+      setDayOffBarberId(barbers[0].id);
+    }
+  }, [barbers, dayOffBarberId]);
 
   if (!isOpen) return null;
 
@@ -82,13 +92,33 @@ export const BarberManagerModal: React.FC<BarberManagerModalProps> = ({
 
     setIsBlockingDay(true);
     try {
-      // Bloquear todo el día para este barbero (10 horas = 600 min a partir de 9:30 AM = 570)
-      await onBlockSlot(570, 600, target.id, 'Descanso del día');
-      showToast(`¡Descanso registrado para ${target.name} el día de hoy! Mañana seguirá recibiendo citas normalmente.`, 'success');
+      const targetDate = selectedDate || getTodayCanonical();
+      const { openingMinutes, closingMinutes } = getScheduleHoursForDate(
+        targetDate,
+        shopConfig || DEFAULT_SHOP_CONFIG
+      );
+      const duration = Math.max(60, closingMinutes - openingMinutes);
+      await onBlockSlot(openingMinutes, duration, target.id, 'Descanso del día');
+      showToast(`¡Descanso registrado para ${target.name} solo en ${formatFriendlyDate(targetDate)}!`, 'success');
     } catch {
       showToast('Error al registrar descanso del día.', 'error');
     } finally {
       setIsBlockingDay(false);
+    }
+  };
+
+  const handleToggleWorkDay = async (barber: Barber, day: number) => {
+    if (!onUpdateWorkDays) return;
+    const current = barber.workDays ?? [...ALL_WEEK_DAYS];
+    const next = current.includes(day)
+      ? current.filter((d) => d !== day)
+      : [...current, day];
+
+    try {
+      await onUpdateWorkDays(barber.id, next);
+      showToast(`Horario fijo de ${barber.name} actualizado: ${formatBarberWorkDays(next)}.`, 'success');
+    } catch {
+      showToast('Error al guardar días laborales.', 'error');
     }
   };
 
@@ -235,80 +265,117 @@ export const BarberManagerModal: React.FC<BarberManagerModalProps> = ({
 
         {/* SECCIÓN 2: LISTADO DE BARBEROS DEL EQUIPO */}
         <div className="space-y-3">
-          <label className="block text-xs font-bold uppercase tracking-wider text-[#D1D5DB]">
-            Barberos Registrados
-          </label>
+          <div>
+            <label className="block text-xs font-bold uppercase tracking-wider text-[#D1D5DB]">
+              Barberos y Días Fijos de Trabajo
+            </label>
+            <p className="text-[11px] text-[#94A3B8] mt-0.5">
+              Marca los días de la semana en que cada barbero trabaja fijo (los días desmarcados descansará automáticamente todas las semanas).
+            </p>
+          </div>
 
           {(barbers || []).map((b) => {
             const isWorking = b.isActive;
+            const workDays = b.workDays ?? ALL_WEEK_DAYS;
             return (
               <div
                 key={b.id}
-                className={`p-3.5 rounded-2xl border transition-all flex items-center justify-between gap-3 ${
+                className={`p-3.5 rounded-2xl border transition-all space-y-3 ${
                   isWorking
                     ? 'bg-[#18202C] border-[#76C81C]/40 shadow-sm'
                     : 'bg-[#0E1218] border-[#1F2937] opacity-80'
                 }`}
               >
-                {/* Info Barbero */}
-                <div className="flex items-center gap-3 min-w-0">
-                  <div
-                    className="w-10 h-10 rounded-2xl flex items-center justify-center font-black text-sm shrink-0 border"
-                    style={{
-                      backgroundColor: `${b.color || '#76C81C'}20`,
-                      borderColor: b.color || '#76C81C',
-                      color: b.color || '#76C81C'
-                    }}
-                  >
-                    <Scissors className="w-4 h-4" />
-                  </div>
-
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <h4 className="font-extrabold text-sm sm:text-base text-white truncate">
-                        {b.name}
-                      </h4>
-                      {isWorking ? (
-                        <span className="text-[10px] uppercase font-black px-2 py-0.5 rounded-md bg-[#10B981]/20 text-[#10B981] border border-[#10B981]/40 shrink-0">
-                          Activo en Tienda
-                        </span>
-                      ) : (
-                        <span className="text-[10px] uppercase font-black px-2 py-0.5 rounded-md bg-red-950/60 text-red-400 border border-red-900/50 shrink-0">
-                          Inactivo / Baja
-                        </span>
-                      )}
+                <div className="flex items-center justify-between gap-3">
+                  {/* Info Barbero */}
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div
+                      className="w-10 h-10 rounded-2xl flex items-center justify-center font-black text-sm shrink-0 border"
+                      style={{
+                        backgroundColor: `${b.color || '#76C81C'}20`,
+                        borderColor: b.color || '#76C81C',
+                        color: b.color || '#76C81C'
+                      }}
+                    >
+                      <Scissors className="w-4 h-4" />
                     </div>
-                    <p className="text-[11px] text-[#94A3B8] mt-0.5">
-                      {isWorking
-                        ? 'Clientes pueden agendar con él cualquier día'
-                        : 'Oculto de todo el catálogo'}
-                    </p>
+
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <h4 className="font-extrabold text-sm sm:text-base text-white truncate">
+                          {b.name}
+                        </h4>
+                        {isWorking ? (
+                          <span className="text-[10px] uppercase font-black px-2 py-0.5 rounded-md bg-[#10B981]/20 text-[#10B981] border border-[#10B981]/40 shrink-0">
+                            Activo en Tienda
+                          </span>
+                        ) : (
+                          <span className="text-[10px] uppercase font-black px-2 py-0.5 rounded-md bg-red-950/60 text-red-400 border border-red-900/50 shrink-0">
+                            Inactivo / Baja
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[11px] text-[#94A3B8] mt-0.5">
+                        {isWorking
+                          ? `Trabaja: ${formatBarberWorkDays(workDays)}`
+                          : 'Oculto de todo el catálogo'}
+                        {b.phone ? ` • WA: +52 ${b.phone}` : ''}
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* Acciones */}
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => handleToggle(b)}
+                      className={`min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-bold transition-all active:scale-95 flex items-center gap-1.5 ${
+                        isWorking
+                          ? 'bg-[#101E19] hover:bg-[#101E19]/80 text-[#10B981] border border-[#10B981]/50'
+                          : 'bg-[#2A1215] hover:bg-[#2A1215]/80 text-red-400 border border-red-900/50'
+                      }`}
+                    >
+                      {isWorking ? 'Activo' : 'Inactivo'}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => handleDelete(b)}
+                      className="p-2 text-gray-500 hover:text-red-400 hover:bg-red-950/30 rounded-xl transition-colors"
+                      title={`Eliminar barbero ${b.name}`}
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
                   </div>
                 </div>
 
-                {/* Acciones */}
-                <div className="flex items-center gap-2 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => handleToggle(b)}
-                    className={`min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-bold transition-all active:scale-95 flex items-center gap-1.5 ${
-                      isWorking
-                        ? 'bg-[#101E19] hover:bg-[#101E19]/80 text-[#10B981] border border-[#10B981]/50'
-                        : 'bg-[#2A1215] hover:bg-[#2A1215]/80 text-red-400 border border-red-900/50'
-                    }`}
-                  >
-                    {isWorking ? 'Activo' : 'Inactivo'}
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => handleDelete(b)}
-                    className="p-2 text-gray-500 hover:text-red-400 hover:bg-red-950/30 rounded-xl transition-colors"
-                    title={`Eliminar barbero ${b.name}`}
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
-                </div>
+                {/* Días fijos de la semana */}
+                {onUpdateWorkDays && (
+                  <div className="pt-2.5 border-t border-[#1F2937]/70 flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-[#94A3B8]">
+                      Días fijos:
+                    </span>
+                    <div className="flex flex-wrap gap-1">
+                      {WEEK_DAYS_META.map((d) => {
+                        const works = workDays.includes(d.day);
+                        return (
+                          <button
+                            key={d.day}
+                            type="button"
+                            onClick={() => handleToggleWorkDay(b, d.day)}
+                            className={`min-h-[32px] px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-all active:scale-95 ${
+                              works
+                                ? 'bg-[#76C81C]/20 text-[#8CE026] border-[#76C81C]/50'
+                                : 'bg-[#090B0E] text-[#64748B] border-[#1F2937] line-through'
+                            }`}
+                          >
+                            {d.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
             );
           })}

@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { X, UserPlus, Ban, Clock, Scissors, Calendar, Users } from 'lucide-react';
-import { PublicSlot, ServiceItem, Barber, DEFAULT_BARBERS, DEFAULT_SHOP_CONFIG } from '../../domain/models';
-import { minutesToTime12h, getScheduleHoursForDate } from '../../domain/scheduleEngine';
+import { PublicSlot, ServiceItem, Barber, ShopConfig, DEFAULT_BARBERS, DEFAULT_SHOP_CONFIG } from '../../domain/models';
+import { generateTimeSlotOptions, getScheduleHoursForDate, isBarberWorkingOnDate, minutesToTime12h } from '../../domain/scheduleEngine';
 import { useToast } from '../shared/ToastProvider';
 
 interface WalkInModalProps {
@@ -10,6 +10,7 @@ interface WalkInModalProps {
   selectedDate: string;
   services: ServiceItem[];
   barbers: Barber[];
+  shopConfig?: ShopConfig;
   preselectedSlot?: PublicSlot | null;
   onCreateWalkIn: (params: {
     clientName: string;
@@ -28,6 +29,7 @@ export const WalkInModal: React.FC<WalkInModalProps> = ({
   selectedDate,
   services,
   barbers,
+  shopConfig,
   preselectedSlot,
   onCreateWalkIn,
   onBlockSlot
@@ -35,30 +37,49 @@ export const WalkInModal: React.FC<WalkInModalProps> = ({
   const { showToast } = useToast();
   const [mode, setMode] = useState<'walkin' | 'block'>('walkin');
 
-  const activeBarbers = (barbers && barbers.length > 0 ? barbers : DEFAULT_BARBERS).filter((b) => b.isActive);
+  const resolvedConfig = shopConfig || { ...DEFAULT_SHOP_CONFIG, barbers };
+  const allBarbers = barbers && barbers.length > 0 ? barbers : DEFAULT_BARBERS;
+  const activeBarbers = allBarbers.filter((b) => isBarberWorkingOnDate(b, selectedDate));
+  const fallbackBarbers = activeBarbers.length > 0 ? activeBarbers : allBarbers.filter((b) => b.isActive);
 
   // WalkIn State
   const [clientName, setClientName] = useState('');
   const [clientPhone, setClientPhone] = useState('');
   const [selectedServiceId, setSelectedServiceId] = useState<string>(services[0]?.id || '');
-  const [selectedBarberId, setSelectedBarberId] = useState<string>(activeBarbers[0]?.id || 'barber-1');
+  const [selectedBarberId, setSelectedBarberId] = useState<string>(fallbackBarbers[0]?.id || 'barber-1');
   const [startMinutes, setStartMinutes] = useState<number>(
-    preselectedSlot ? preselectedSlot.startMinutes : 570 // 09:30 AM
+    preselectedSlot ? preselectedSlot.startMinutes : resolvedConfig.weekdayOpeningMinutes
   );
   const [notes, setNotes] = useState('');
 
   // Block State
-  const [blockDuration, setBlockDuration] = useState<number>(40);
+  const [blockDuration, setBlockDuration] = useState<number>(resolvedConfig.slotIntervalMinutes || 40);
   const [blockBarberId, setBlockBarberId] = useState<string>('all');
   const [blockReason, setBlockReason] = useState<string>('Comida / Descanso');
 
   const [isSubmitting, setIsSubmitting] = useState(false);
 
+  React.useEffect(() => {
+    if (!isOpen) return;
+    const { openingMinutes } = getScheduleHoursForDate(selectedDate, resolvedConfig);
+    setStartMinutes(preselectedSlot ? preselectedSlot.startMinutes : openingMinutes);
+    if ((!selectedServiceId || !services.some((s) => s.id === selectedServiceId)) && services[0]) {
+      setSelectedServiceId(services[0].id);
+    }
+    if (fallbackBarbers[0] && !fallbackBarbers.some((b) => b.id === selectedBarberId)) {
+      setSelectedBarberId(fallbackBarbers[0].id);
+    }
+  }, [isOpen, preselectedSlot, selectedDate, services]);
+
   if (!isOpen) return null;
 
-  // Generar lista de horarios dinámicos según el día (Lunes-Sábado hasta 7:00 PM, Domingo hasta 3:00 PM)
-  const { closingMinutes } = getScheduleHoursForDate(selectedDate, { ...DEFAULT_SHOP_CONFIG, barbers });
-  const timeOptions = Array.from({ length: 20 }, (_, i) => 570 + i * 40).filter((mins) => mins + 40 <= closingMinutes);
+  // Generar lista de horarios dinámicos según configuración del día
+  const selectedSrv = services.find((s) => s.id === selectedServiceId);
+  const timeOptions = generateTimeSlotOptions(
+    selectedDate,
+    resolvedConfig,
+    mode === 'walkin' ? selectedSrv?.durationMinutes : resolvedConfig.slotIntervalMinutes
+  );
 
   const handleWalkInSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -68,7 +89,7 @@ export const WalkInModal: React.FC<WalkInModalProps> = ({
     }
 
     const service = services.find((s) => s.id === selectedServiceId) || services[0];
-    const barber = activeBarbers.find((b) => b.id === selectedBarberId) || activeBarbers[0];
+    const barber = fallbackBarbers.find((b) => b.id === selectedBarberId) || allBarbers.find((b) => b.id === selectedBarberId) || fallbackBarbers[0];
 
     setIsSubmitting(true);
     const res = await onCreateWalkIn({
@@ -175,10 +196,10 @@ export const WalkInModal: React.FC<WalkInModalProps> = ({
                 >
                   {activeBarbers.map((b) => (
                     <option key={b.id} value={b.id}>
-                      💈 {b.name} (Activo)
+                      💈 {b.name} (Trabaja este día)
                     </option>
                   ))}
-                  {(barbers || []).filter((b) => !b.isActive).map((b) => (
+                  {allBarbers.filter((b) => !isBarberWorkingOnDate(b, selectedDate)).map((b) => (
                     <option key={b.id} value={b.id}>
                       💈 {b.name} (Descanso)
                     </option>

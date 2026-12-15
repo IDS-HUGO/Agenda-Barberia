@@ -153,7 +153,7 @@ export function useClientBooking(config: ShopConfig, defaultService?: ServiceIte
       createdAt: ''
     }));
 
-    const duration = selectedService ? selectedService.durationMinutes : 40;
+    const duration = selectedService ? selectedService.durationMinutes : (config.slotIntervalMinutes || 40);
     const filterBarber = selectedBarberId === 'any' ? undefined : selectedBarberId;
 
     return calculateScheduleSlots(
@@ -409,7 +409,7 @@ export function useBarberSchedule(config: ShopConfig) {
       config,
       appointments,
       blockedSlots,
-      40,
+      config.slotIntervalMinutes || 40,
       filterBarber
     );
   }, [selectedDate, config, appointments, blockedSlots, selectedBarberFilter]);

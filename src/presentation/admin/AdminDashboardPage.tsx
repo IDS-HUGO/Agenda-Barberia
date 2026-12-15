@@ -27,11 +27,13 @@ import { useBarberSchedule } from '../../application/useRealtimeSchedule';
 import { Appointment, PublicSlot } from '../../domain/models';
 import {
   dateToCanonical,
+  formatBarberWorkDays,
   formatFriendlyDate,
+  generateTimeSlotOptions,
   getTodayCanonical,
+  isBarberWorkingOnDate,
   minutesToTime12h,
-  parseCanonicalDate,
-  getScheduleHoursForDate
+  parseCanonicalDate
 } from '../../domain/scheduleEngine';
 import { exportAppointmentsToPdf } from '../../infrastructure/backupService';
 import { addDays, subDays } from 'date-fns';
@@ -46,7 +48,7 @@ import { useToast } from '../shared/ToastProvider';
 export const AdminDashboardPage: React.FC = () => {
   const navigate = useNavigate();
   const { showToast } = useToast();
-  const { isAuthenticated, userEmail, logout, isFirebaseConfigured } = useBarberAuth();
+  const { isAuthenticated, isLoading: isAuthLoading, userEmail, logout, isFirebaseConfigured } = useBarberAuth();
   const {
     config,
     services,
@@ -56,6 +58,7 @@ export const AdminDashboardPage: React.FC = () => {
     deleteService,
     updateBarbers,
     toggleBarberActive,
+    updateBarberWorkDays,
     addBarber,
     deleteBarber
   } = useShopSettings();
@@ -96,9 +99,25 @@ export const AdminDashboardPage: React.FC = () => {
   const [rescheduleStartMins, setRescheduleStartMins] = useState(570);
   const [rescheduleBarberId, setRescheduleBarberId] = useState('barber-1');
 
-  // Redirección si no está autenticado
+  // Redirección segura si no está autenticado una vez verificada la sesión
+  React.useEffect(() => {
+    if (!isAuthLoading && !isAuthenticated) {
+      navigate('/admin/login');
+    }
+  }, [isAuthLoading, isAuthenticated, navigate]);
+
+  if (isAuthLoading) {
+    return (
+      <div className="min-h-screen bg-[#090B0E] flex items-center justify-center text-[#94A3B8] font-['Plus_Jakarta_Sans']">
+        <div className="flex flex-col items-center gap-3">
+          <div className="w-8 h-8 border-2 border-[#76C81C] border-t-transparent rounded-full animate-spin" />
+          <span className="text-xs font-semibold">Verificando sesión...</span>
+        </div>
+      </div>
+    );
+  }
+
   if (!isAuthenticated) {
-    navigate('/admin/login');
     return null;
   }
 
@@ -153,7 +172,7 @@ export const AdminDashboardPage: React.FC = () => {
     showToast('Generando reporte para imprimir / guardar en PDF...', 'info');
   };
 
-  const activeBarbers = (config.barbers || []).filter((b) => b.isActive);
+  const activeBarbers = (config.barbers || []).filter((b) => isBarberWorkingOnDate(b, selectedDate));
   const activeCount = activeBarbers.length;
   const activeBarber = (config.barbers || []).find((b) => b.id === selectedBarberFilter);
   const dashboardTitle = activeBarber ? `Tablero de ${activeBarber.name}` : 'Tablero del Barbero';
@@ -201,7 +220,7 @@ export const AdminDashboardPage: React.FC = () => {
               </span>
             </h2>
             <p className="text-xs text-[#94A3B8] mt-0.5">
-              Tolerancia de 10 min activa • Turnos de 40 min • Sincronización en vivo.
+              Tolerancia de 10 min activa • Turnos de {config.slotIntervalMinutes || 40} min • Sincronización en vivo.
             </p>
           </div>
 
@@ -304,15 +323,18 @@ export const AdminDashboardPage: React.FC = () => {
             </button>
             {(config.barbers || []).map((barber) => {
               const isSelected = selectedBarberFilter === barber.id;
-              const isResting = !barber.isActive;
+              const isWorkingSelectedDate = isBarberWorkingOnDate(barber, selectedDate);
+              const isResting = !isWorkingSelectedDate;
               return (
                 <button
                   key={barber.id}
                   onClick={() => {
                     setSelectedBarberFilter(barber.id);
                     playTestSound();
-                    if (isResting) {
-                      showToast(`💈 ${barber.name} está en descanso hoy.`, 'info');
+                    if (!barber.isActive) {
+                      showToast(`💈 ${barber.name} está desactivado globalmente.`, 'info');
+                    } else if (!isWorkingSelectedDate) {
+                      showToast(`💈 ${barber.name} tiene descanso fijo este día (Trabaja: ${formatBarberWorkDays(barber.workDays)}).`, 'info');
                     } else {
                       const notifAllowed = typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted';
                       showToast(
@@ -413,11 +435,12 @@ export const AdminDashboardPage: React.FC = () => {
         <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3">
           {(config.barbers || []).map((b) => {
             const bStats = stats.perBarber?.[b.id] || { name: b.name, completedCount: 0, revenue: 0 };
+            const isWorkingDate = isBarberWorkingOnDate(b, selectedDate);
             return (
               <div
                 key={b.id}
                 className={`p-3.5 rounded-2xl flex items-center justify-between border ${
-                  b.isActive
+                  isWorkingDate
                     ? 'bg-[#12161D] border-[#1F2937]'
                     : 'bg-[#0E1218] border-[#1F2937] opacity-75'
                 }`}
@@ -425,12 +448,12 @@ export const AdminDashboardPage: React.FC = () => {
                 <div className="flex items-center gap-2.5 min-w-0">
                   <div
                     className="w-3 h-3 rounded-full shrink-0"
-                    style={{ backgroundColor: b.isActive ? (b.color || '#76C81C') : '#64748B' }}
+                    style={{ backgroundColor: isWorkingDate ? (b.color || '#76C81C') : '#64748B' }}
                   />
                   <div className="min-w-0">
                     <h5 className="text-xs font-extrabold text-white flex items-center gap-1.5 truncate">
                       <span>💈 {b.name}</span>
-                      {!b.isActive && (
+                      {!isWorkingDate && (
                         <span className="text-[10px] text-amber-400 font-normal shrink-0">(Descanso)</span>
                       )}
                     </h5>
@@ -493,6 +516,7 @@ export const AdminDashboardPage: React.FC = () => {
             slots={slots}
             appointments={appointments}
             blockedSlots={blockedSlots}
+            barbers={config.barbers}
             onOpenWalkInForSlot={handleOpenWalkInForSlot}
             onMarkCompleted={markAsCompleted}
             onCancelAppointment={cancelAppointment}
@@ -510,6 +534,7 @@ export const AdminDashboardPage: React.FC = () => {
         selectedDate={selectedDate}
         services={services}
         barbers={config.barbers}
+        shopConfig={config}
         preselectedSlot={preselectedSlot}
         onCreateWalkIn={createWalkIn}
         onBlockSlot={blockSlot}
@@ -536,9 +561,11 @@ export const AdminDashboardPage: React.FC = () => {
         isOpen={isBarberManagerOpen}
         onClose={() => setIsBarberManagerOpen(false)}
         barbers={config.barbers}
+        shopConfig={config}
         selectedDate={selectedDate}
         blockedSlots={blockedSlots}
         onToggleActive={toggleBarberActive}
+        onUpdateWorkDays={updateBarberWorkDays}
         onAddBarber={addBarber}
         onDeleteBarber={deleteBarber}
         onBlockSlot={blockSlot}
@@ -547,9 +574,10 @@ export const AdminDashboardPage: React.FC = () => {
 
       {/* MODAL REPROGRAMACIÓN */}
       {reschedulingApp && (() => {
-        const { closingMinutes } = getScheduleHoursForDate(rescheduleDate, config);
-        const rescheduleOptions = Array.from({ length: 20 }, (_, i) => 570 + i * 40).filter(
-          (m) => m + reschedulingApp.durationMinutes <= closingMinutes
+        const rescheduleOptions = generateTimeSlotOptions(
+          rescheduleDate,
+          config,
+          reschedulingApp.durationMinutes
         );
 
         return (

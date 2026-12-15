@@ -1,11 +1,25 @@
 export type AppointmentStatus = 'confirmed' | 'completed' | 'cancelled';
 export type AppointmentSource = 'client_web' | 'barber_manual';
 
+export const ALL_WEEK_DAYS: number[] = [0, 1, 2, 3, 4, 5, 6];
+
+export const WEEK_DAYS_META: { day: number; short: string; label: string }[] = [
+  { day: 1, short: 'L', label: 'Lun' },
+  { day: 2, short: 'M', label: 'Mar' },
+  { day: 3, short: 'X', label: 'Mié' },
+  { day: 4, short: 'J', label: 'Jue' },
+  { day: 5, short: 'V', label: 'Vie' },
+  { day: 6, short: 'S', label: 'Sáb' },
+  { day: 0, short: 'D', label: 'Dom' }
+];
+
 export interface Barber {
   id: string;
   name: string;
   color: string; // Para insignia visual en el panel
   isActive: boolean;
+  workDays?: number[]; // 0 = Domingo, 1 = Lunes, ..., 6 = Sábado
+  phone?: string; // WhatsApp del barbero (10 dígitos)
 }
 
 export interface Appointment {
@@ -86,10 +100,10 @@ export interface ShopConfig {
 }
 
 export const DEFAULT_BARBERS: Barber[] = [
-  { id: 'barber-1', name: 'Hugo', color: '#76C81C', isActive: true },
-  { id: 'barber-2', name: 'Tristan', color: '#38BDF8', isActive: true },
-  { id: 'barber-3', name: 'Rola', color: '#F59E0B', isActive: true }, // Activo en el equipo
-  { id: 'barber-4', name: 'Jose', color: '#EC4899', isActive: true }  // Activo en el equipo
+  { id: 'barber-1', name: 'Hugo', color: '#76C81C', isActive: true, workDays: [...ALL_WEEK_DAYS], phone: '9711062469' },
+  { id: 'barber-2', name: 'Tristan', color: '#38BDF8', isActive: true, workDays: [...ALL_WEEK_DAYS], phone: '9717147886' },
+  { id: 'barber-3', name: 'Rola', color: '#F59E0B', isActive: true, workDays: [...ALL_WEEK_DAYS], phone: '9721123188' },
+  { id: 'barber-4', name: 'Jose', color: '#EC4899', isActive: true, workDays: [...ALL_WEEK_DAYS], phone: '9511847502' }
 ];
 
 export const DEFAULT_SERVICES: ServiceItem[] = [
@@ -145,7 +159,7 @@ export const DEFAULT_SERVICES: ServiceItem[] = [
 
 export const DEFAULT_SHOP_CONFIG: ShopConfig = {
   shopName: 'BARBER Y SHOPPING',
-  shopPhone: '5219999999999',
+  shopPhone: '9721123188',
   shopAddress: 'Plaza Shopping - Pasillo Central #12',
   slotIntervalMinutes: 40, // 40 minutos por corte
   weekdayOpeningMinutes: 570, // 09:30 AM

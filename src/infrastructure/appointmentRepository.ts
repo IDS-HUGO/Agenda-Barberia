@@ -59,39 +59,16 @@ function notifyLocalChange(date?: string) {
   }
 }
 
-// Inicializar catálogo y configuración por defecto en localDB
+// Inicializar catálogo y configuración por defecto en localDB (solo si está vacía)
 export async function seedLocalDatabaseIfNeeded(): Promise<void> {
   try {
     const existingServices = await localDB.services.toArray();
-    const hasToallaCaliente = existingServices.some(
-      (it) => it.description && it.description.toLowerCase().includes('toalla')
-    );
-    const hasLegacy = existingServices.some(
-      (it) =>
-        it.name.toLowerCase().includes('alien') ||
-        it.name.toLowerCase().includes('vip') ||
-        it.name.toLowerCase().includes('gremas') ||
-        it.price === 120
-    );
-
-    if (existingServices.length === 0 || hasLegacy || hasToallaCaliente) {
-      await localDB.services.clear();
+    if (existingServices.length === 0) {
       await localDB.services.bulkAdd(DEFAULT_SERVICES);
     }
 
     const shopConfigDoc = await localDB.settings.get('shop_config');
-    const hasLegacyBarbers = !shopConfigDoc?.value?.barbers ||
-      shopConfigDoc.value.barbers.some((b: any) => b.name?.toLowerCase().startsWith('barbero')) ||
-      shopConfigDoc.value.barbers.some((b: any) => b.name?.toLowerCase() === 'rola' && !b.isActive) ||
-      !shopConfigDoc.value.barbers.some((b: any) => b.name?.toLowerCase() === 'jose');
-    const isLegacyConfig = !shopConfigDoc ||
-      shopConfigDoc.value?.weekdayOpeningMinutes !== 570 ||
-      shopConfigDoc.value?.weekdayClosingMinutes !== 1140 ||
-      shopConfigDoc.value?.sundayOpeningMinutes !== 570 ||
-      shopConfigDoc.value?.sundayClosingMinutes !== 900 ||
-      hasLegacyBarbers;
-
-    if (isLegacyConfig) {
+    if (!shopConfigDoc) {
       await localDB.settings.put({ key: 'shop_config', value: DEFAULT_SHOP_CONFIG });
     }
   } catch (err) {

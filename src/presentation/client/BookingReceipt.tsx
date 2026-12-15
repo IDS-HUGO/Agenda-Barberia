@@ -55,9 +55,16 @@ export const BookingReceipt: React.FC<BookingReceiptProps> = ({
     }
   };
 
+  const assignedBarber = (shopConfig.barbers || []).find(
+    (b) =>
+      b.id === appointment.barberId ||
+      b.name.toLowerCase() === (appointment.barberName || '').toLowerCase()
+  );
+  const targetBarberPhone = assignedBarber?.phone || shopConfig.shopPhone;
+
   const whatsappUrl = buildClientConfirmationWhatsAppUrl(
     appointment,
-    shopConfig.shopPhone
+    targetBarberPhone
   );
 
   return (
@@ -211,7 +218,7 @@ export const BookingReceipt: React.FC<BookingReceiptProps> = ({
               className="w-full min-h-[48px] flex items-center justify-center gap-2.5 px-6 py-3.5 rounded-2xl font-bold text-black bg-[#25D366] hover:bg-[#22bf5b] transition-all shadow-lg shadow-[#25D366]/20 active:scale-[0.98]"
             >
               <MessageCircle className="w-5 h-5 fill-current" />
-              Enviar Confirmación por WhatsApp
+              Enviar Confirmación a {appointment.barberName || 'la Barbería'}
             </a>
           )}
 

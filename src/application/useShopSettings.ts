@@ -8,8 +8,41 @@ import {
   Barber,
   DEFAULT_SERVICES,
   DEFAULT_SHOP_CONFIG,
-  DEFAULT_BARBERS
+  DEFAULT_BARBERS,
+  ALL_WEEK_DAYS
 } from '../domain/models';
+import { isPlaceholderShopPhone } from '../infrastructure/whatsappService';
+import { extractMexicanTenDigits } from '../domain/scheduleEngine';
+
+function normalizeNameKey(name: string): string {
+  return (name || '')
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+}
+
+function hydrateBarbers(rawBarbers: Barber[]): { barbers: Barber[]; hydratedPhones: boolean } {
+  let hydratedPhones = false;
+  const barbers = rawBarbers.map((b) => {
+    let phone = b.phone;
+    if (!phone || isPlaceholderShopPhone(phone)) {
+      const defMatch = DEFAULT_BARBERS.find(
+        (dbItem) => dbItem.id === b.id || normalizeNameKey(dbItem.name) === normalizeNameKey(b.name)
+      );
+      if (defMatch?.phone) {
+        phone = defMatch.phone;
+        hydratedPhones = true;
+      }
+    }
+    return {
+      ...b,
+      workDays: Array.isArray(b.workDays) ? b.workDays : [...ALL_WEEK_DAYS],
+      ...(phone ? { phone: extractMexicanTenDigits(phone) } : {})
+    };
+  });
+  return { barbers, hydratedPhones };
+}
 
 export function useShopSettings() {
   const [config, setConfig] = useState<ShopConfig>(DEFAULT_SHOP_CONFIG);
@@ -28,50 +61,43 @@ export function useShopSettings() {
         unsubscribeConfig = onSnapshot(configDocRef, (snap) => {
           if (snap.exists()) {
             const data = snap.data();
-            const hasLegacyBarbers = !data.barbers || data.barbers.some(
+            const hasLegacyBarbers = !data.barbers || data.barbers.length === 0 || data.barbers.some(
               (b: Barber) => b.name.toLowerCase().startsWith('barbero')
             );
 
-            let needsBarberRepair = false;
-            let resolvedBarbers: Barber[] = (data.barbers && data.barbers.length > 0 && !hasLegacyBarbers)
-              ? data.barbers
-              : DEFAULT_BARBERS;
+            const rawBarbers: Barber[] = hasLegacyBarbers ? DEFAULT_BARBERS : data.barbers;
+            const { barbers: resolvedBarbers, hydratedPhones } = hydrateBarbers(rawBarbers);
 
-            // Asegurar que todos los barberos oficiales (Hugo, Tristan, Rola, Jose) existan en el sistema
-            const existingNames = new Set(resolvedBarbers.map((b: Barber) => b.name.toLowerCase()));
-            for (const defB of DEFAULT_BARBERS) {
-              if (!existingNames.has(defB.name.toLowerCase())) {
-                needsBarberRepair = true;
-                resolvedBarbers.push(defB);
-              }
-            }
+            const shouldRepairShopPhone = isPlaceholderShopPhone(data.shopPhone);
+            const resolvedShopPhone = shouldRepairShopPhone
+              ? DEFAULT_SHOP_CONFIG.shopPhone
+              : data.shopPhone;
 
-            const needsMigration =
+            const needsInitialRepair =
               !data.weekdayOpeningMinutes ||
-              data.weekdayOpeningMinutes === 540 ||
               !data.weekdayClosingMinutes ||
               !data.sundayOpeningMinutes ||
-              data.sundayOpeningMinutes === 540 ||
               !data.sundayClosingMinutes ||
-              data.sundayClosingMinutes > 900 ||
-              data.slotIntervalMinutes !== 40 ||
+              !data.slotIntervalMinutes ||
               hasLegacyBarbers ||
-              needsBarberRepair;
+              shouldRepairShopPhone ||
+              hydratedPhones;
 
             const resolvedConfig: ShopConfig = {
               ...DEFAULT_SHOP_CONFIG,
               ...data,
-              weekdayOpeningMinutes: (data.weekdayOpeningMinutes && data.weekdayOpeningMinutes !== 540) ? data.weekdayOpeningMinutes : 570,
-              weekdayClosingMinutes: data.weekdayClosingMinutes || 1140,
-              sundayOpeningMinutes: (data.sundayOpeningMinutes && data.sundayOpeningMinutes !== 540) ? data.sundayOpeningMinutes : 570,
-              sundayClosingMinutes: (data.sundayClosingMinutes && data.sundayClosingMinutes <= 900) ? data.sundayClosingMinutes : 900,
-              slotIntervalMinutes: 40,
+              shopPhone: resolvedShopPhone,
+              weekdayOpeningMinutes: data.weekdayOpeningMinutes ?? DEFAULT_SHOP_CONFIG.weekdayOpeningMinutes,
+              weekdayClosingMinutes: data.weekdayClosingMinutes ?? DEFAULT_SHOP_CONFIG.weekdayClosingMinutes,
+              sundayOpeningMinutes: data.sundayOpeningMinutes ?? DEFAULT_SHOP_CONFIG.sundayOpeningMinutes,
+              sundayClosingMinutes: data.sundayClosingMinutes ?? DEFAULT_SHOP_CONFIG.sundayClosingMinutes,
+              slotIntervalMinutes: data.slotIntervalMinutes ?? DEFAULT_SHOP_CONFIG.slotIntervalMinutes,
               barbers: resolvedBarbers
             };
 
-            if (needsMigration) {
+            if (needsInitialRepair) {
               setDoc(configDocRef, resolvedConfig, { merge: true }).catch((err) => {
-                console.warn('[useShopSettings] No se pudo guardar config migrada en Firestore:', err);
+                console.warn('[useShopSettings] No se pudo guardar config reparada en Firestore:', err);
               });
             }
             setConfig(resolvedConfig);
@@ -87,25 +113,8 @@ export function useShopSettings() {
         });
 
         unsubscribeServices = onSnapshot(servicesDocRef, (snap) => {
-          if (snap.exists() && snap.data().items && snap.data().items.length > 0) {
-            const rawItems = snap.data().items as ServiceItem[];
-            const hasToallaCaliente = rawItems.some((it) =>
-              it.description && it.description.toLowerCase().includes('toalla')
-            );
-            const hasLegacyMock = rawItems.some((it) =>
-              it.name.toLowerCase().includes('alien') ||
-              it.name.toLowerCase().includes('gremas') ||
-              it.name.toLowerCase().includes('vip')
-            );
-
-            if (hasLegacyMock || hasToallaCaliente) {
-              setServices(DEFAULT_SERVICES);
-              setDoc(servicesDocRef, { items: DEFAULT_SERVICES }).catch((err) => {
-                console.warn('[useShopSettings] No se pudo migrar DEFAULT_SERVICES en Firestore:', err);
-              });
-            } else {
-              setServices(rawItems);
-            }
+          if (snap.exists() && Array.isArray(snap.data().items) && snap.data().items.length > 0) {
+            setServices(snap.data().items as ServiceItem[]);
           } else {
             setServices(DEFAULT_SERVICES);
             setDoc(servicesDocRef, { items: DEFAULT_SERVICES }).catch((err) => {
@@ -125,40 +134,33 @@ export function useShopSettings() {
       // Modo Local con IndexedDB
       await seedLocalDatabaseIfNeeded();
       const localCfg = await localDB.settings.get('shop_config');
-      if (localCfg) {
-        let localBarbers: Barber[] = (localCfg.value.barbers && !localCfg.value.barbers.some((b: Barber) => b.name.toLowerCase().startsWith('barbero')))
-          ? localCfg.value.barbers
-          : DEFAULT_BARBERS;
+      if (localCfg?.value) {
+        const hasLegacyBarbers = !localCfg.value.barbers || localCfg.value.barbers.length === 0 ||
+          localCfg.value.barbers.some((b: Barber) => b.name.toLowerCase().startsWith('barbero'));
+        const { barbers: localBarbers } = hydrateBarbers(
+          hasLegacyBarbers ? DEFAULT_BARBERS : localCfg.value.barbers
+        );
 
-        const existingLocalNames = new Set(localBarbers.map((b) => b.name.toLowerCase()));
-        for (const defB of DEFAULT_BARBERS) {
-          if (!existingLocalNames.has(defB.name.toLowerCase())) {
-            localBarbers.push(defB);
-          }
-        }
+        const resolvedLocalPhone = isPlaceholderShopPhone(localCfg.value.shopPhone)
+          ? DEFAULT_SHOP_CONFIG.shopPhone
+          : localCfg.value.shopPhone;
 
         setConfig({
           ...DEFAULT_SHOP_CONFIG,
           ...localCfg.value,
-          weekdayOpeningMinutes: (localCfg.value.weekdayOpeningMinutes && localCfg.value.weekdayOpeningMinutes !== 540) ? localCfg.value.weekdayOpeningMinutes : 570,
-          weekdayClosingMinutes: localCfg.value.weekdayClosingMinutes || 1140,
-          sundayOpeningMinutes: (localCfg.value.sundayOpeningMinutes && localCfg.value.sundayOpeningMinutes !== 540) ? localCfg.value.sundayOpeningMinutes : 570,
-          sundayClosingMinutes: (localCfg.value.sundayClosingMinutes && localCfg.value.sundayClosingMinutes <= 900) ? localCfg.value.sundayClosingMinutes : 900,
-          slotIntervalMinutes: 40,
+          shopPhone: resolvedLocalPhone,
+          weekdayOpeningMinutes: localCfg.value.weekdayOpeningMinutes ?? DEFAULT_SHOP_CONFIG.weekdayOpeningMinutes,
+          weekdayClosingMinutes: localCfg.value.weekdayClosingMinutes ?? DEFAULT_SHOP_CONFIG.weekdayClosingMinutes,
+          sundayOpeningMinutes: localCfg.value.sundayOpeningMinutes ?? DEFAULT_SHOP_CONFIG.sundayOpeningMinutes,
+          sundayClosingMinutes: localCfg.value.sundayClosingMinutes ?? DEFAULT_SHOP_CONFIG.sundayClosingMinutes,
+          slotIntervalMinutes: localCfg.value.slotIntervalMinutes ?? DEFAULT_SHOP_CONFIG.slotIntervalMinutes,
           barbers: localBarbers
         });
       }
       const localServices = await localDB.services.toArray();
-      const hasLegacyMockLocal = localServices.some((it) =>
-        it.name.toLowerCase().includes('alien') ||
-        it.name.toLowerCase().includes('gremas') ||
-        it.name.toLowerCase().includes('vip')
-      );
-
-      if (localServices.length > 0 && !hasLegacyMockLocal) {
+      if (localServices.length > 0) {
         setServices(localServices);
       } else {
-        await localDB.services.clear();
         await localDB.services.bulkAdd(DEFAULT_SERVICES);
         setServices(DEFAULT_SERVICES);
       }
@@ -197,17 +199,28 @@ export function useShopSettings() {
     await updateBarbers(updated);
   };
 
-  const addBarber = async (name: string, color?: string) => {
+  const addBarber = async (name: string, color?: string, phone?: string) => {
     const currentBarbers = config.barbers && config.barbers.length > 0 ? config.barbers : DEFAULT_BARBERS;
     const colors = ['#76C81C', '#38BDF8', '#F59E0B', '#EC4899', '#A855F7', '#10B981', '#06B6D4'];
     const newColor = color || colors[currentBarbers.length % colors.length];
+    const cleanPhone = phone ? extractMexicanTenDigits(phone) : '';
     const newBarber: Barber = {
       id: `barber-${Date.now()}`,
       name: name.trim(),
       color: newColor,
-      isActive: true
+      isActive: true,
+      workDays: [...ALL_WEEK_DAYS],
+      ...(cleanPhone ? { phone: cleanPhone } : {})
     };
     const updated = [...currentBarbers, newBarber];
+    await updateBarbers(updated);
+  };
+
+  const updateBarberWorkDays = async (barberId: string, workDays: number[]) => {
+    const currentBarbers = config.barbers && config.barbers.length > 0 ? config.barbers : DEFAULT_BARBERS;
+    const updated = currentBarbers.map((b) =>
+      b.id === barberId ? { ...b, workDays } : b
+    );
     await updateBarbers(updated);
   };
 
@@ -255,6 +268,7 @@ export function useShopSettings() {
     updateConfig,
     updateBarbers,
     toggleBarberActive,
+    updateBarberWorkDays,
     addBarber,
     deleteBarber,
     addService,
