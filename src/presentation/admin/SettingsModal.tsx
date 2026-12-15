@@ -85,7 +85,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   // Inline service edit state
   const [editingServiceId, setEditingServiceId] = useState<string | null>(null);
   const [editServiceName, setEditServiceName] = useState('');
-  const [editServicePrice, setEditServicePrice] = useState<number>(0);
+  const [editServicePrice, setEditServicePrice] = useState<string>('');
   const [editServiceDuration, setEditServiceDuration] = useState<number>(40);
   const [editServiceDesc, setEditServiceDesc] = useState('');
   const [isSavingService, setIsSavingService] = useState(false);
@@ -108,7 +108,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   // New service form state
   const [newServiceName, setNewServiceName] = useState('');
-  const [newServicePrice, setNewServicePrice] = useState(180);
+  const [newServicePrice, setNewServicePrice] = useState<string>('180');
   const [newServiceDuration, setNewServiceDuration] = useState(40);
   const [newServiceDesc, setNewServiceDesc] = useState('');
 
@@ -136,17 +136,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       return;
     }
 
-    await onUpdateConfig({
-      weekdayOpeningMinutes: openMins,
-      weekdayClosingMinutes: closeMins,
-      sundayOpeningMinutes: sunOpenMins,
-      sundayClosingMinutes: sunCloseMins,
-      slotIntervalMinutes: Number(slotInterval),
-      shopPhone: cleanPhone,
-      shopAddress
-    });
-
-    showToast('Horarios y configuración guardados.', 'success');
+    try {
+      await onUpdateConfig({
+        weekdayOpeningMinutes: openMins,
+        weekdayClosingMinutes: closeMins,
+        sundayOpeningMinutes: sunOpenMins,
+        sundayClosingMinutes: sunCloseMins,
+        slotIntervalMinutes: Number(slotInterval),
+        shopPhone: cleanPhone,
+        shopAddress
+      });
+      showToast('Horarios y configuración guardados.', 'success');
+    } catch {
+      showToast('Error al guardar en la nube. Verifica tu conexión e intenta de nuevo.', 'error');
+    }
   };
 
   const handleBarberNameChange = (id: string, newName: string) => {
@@ -216,18 +219,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   };
 
   const handleSaveBarbers = async () => {
-    if (onUpdateBarbers) {
-      await onUpdateBarbers(barberList);
-    } else {
-      await onUpdateConfig({ barbers: barberList });
+    try {
+      if (onUpdateBarbers) {
+        await onUpdateBarbers(barberList);
+      } else {
+        await onUpdateConfig({ barbers: barberList });
+      }
+      showToast('Equipo de barberos guardado exitosamente.', 'success');
+    } catch {
+      showToast('Error al guardar el equipo en la nube. Intenta de nuevo.', 'error');
     }
-    showToast('Equipo de barberos guardado exitosamente.', 'success');
   };
 
   const handleStartEditService = (srv: ServiceItem) => {
     setEditingServiceId(srv.id);
     setEditServiceName(srv.name);
-    setEditServicePrice(srv.price);
+    setEditServicePrice(String(srv.price));
     setEditServiceDuration(srv.durationMinutes);
     setEditServiceDesc(srv.description || '');
   };
@@ -239,7 +246,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       showToast('El nombre del servicio no puede quedar vacío.', 'error');
       return;
     }
-    if (!editServicePrice || Number(editServicePrice) <= 0) {
+    const parsedPrice = Number(editServicePrice);
+    if (!parsedPrice || parsedPrice <= 0) {
       showToast('Ingresa un precio válido mayor a 0.', 'error');
       return;
     }
@@ -248,14 +256,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     try {
       await onUpdateService(editingServiceId, {
         name: editServiceName.trim(),
-        price: Number(editServicePrice),
+        price: parsedPrice,
         durationMinutes: Number(editServiceDuration),
         description: editServiceDesc.trim()
       });
       setEditingServiceId(null);
       showToast('Servicio y precio actualizados permanentemente.', 'success');
     } catch {
-      showToast('No se pudo actualizar el servicio.', 'error');
+      showToast('No se pudo actualizar el servicio en la nube. Verifica tu conexión.', 'error');
     } finally {
       setIsSavingService(false);
     }
@@ -267,18 +275,30 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       showToast('Ingresa el nombre del servicio.', 'error');
       return;
     }
+    const parsedPrice = Number(newServicePrice);
+    if (!parsedPrice || parsedPrice <= 0) {
+      showToast('Ingresa un precio válido mayor a 0.', 'error');
+      return;
+    }
 
-    await onAddService({
-      name: newServiceName.trim(),
-      price: Number(newServicePrice),
-      durationMinutes: Number(newServiceDuration),
-      description: newServiceDesc.trim(),
-      isActive: true
-    });
+    setIsSavingService(true);
+    try {
+      await onAddService({
+        name: newServiceName.trim(),
+        price: parsedPrice,
+        durationMinutes: Number(newServiceDuration),
+        description: newServiceDesc.trim(),
+        isActive: true
+      });
 
-    setNewServiceName('');
-    setNewServiceDesc('');
-    showToast('Nuevo servicio agregado al catálogo.', 'success');
+      setNewServiceName('');
+      setNewServiceDesc('');
+      showToast('Nuevo servicio agregado al catálogo.', 'success');
+    } catch {
+      showToast('No se pudo guardar el servicio en la nube. Verifica tu conexión.', 'error');
+    } finally {
+      setIsSavingService(false);
+    }
   };
 
   const handleExportPdf = async () => {
@@ -713,8 +733,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                 type="number"
                                 required
                                 min={1}
+                                step="any"
+                                inputMode="numeric"
                                 value={editServicePrice}
-                                onChange={(e) => setEditServicePrice(Number(e.target.value))}
+                                onChange={(e) => setEditServicePrice(e.target.value)}
                                 className="w-full min-h-[42px] px-3 py-2 bg-[#12161D] border border-[#1F2937] focus:border-[#76C81C] rounded-xl text-[#8CE026] font-bold outline-none text-base sm:text-xs"
                               />
                             </div>
@@ -798,7 +820,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                             <button
                               type="button"
-                              onClick={() => onUpdateService(srv.id, { isActive: !srv.isActive })}
+                              onClick={async () => {
+                                try {
+                                  await onUpdateService(srv.id, { isActive: !srv.isActive });
+                                  showToast(`Servicio ${!srv.isActive ? 'activado' : 'ocultado'}.`, 'success');
+                                } catch {
+                                  showToast('Error al actualizar estado del servicio.', 'error');
+                                }
+                              }}
                               className={`min-h-[36px] px-2.5 py-1.5 rounded-xl text-xs font-semibold border transition-all ${
                                 srv.isActive
                                   ? 'bg-[#101E19] text-[#10B981] border-[#10B981]'
@@ -810,7 +839,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                             <button
                               type="button"
-                              onClick={() => onDeleteService(srv.id)}
+                              onClick={async () => {
+                                try {
+                                  await onDeleteService(srv.id);
+                                  showToast('Servicio eliminado.', 'info');
+                                } catch {
+                                  showToast('Error al eliminar el servicio.', 'error');
+                                }
+                              }}
                               className="min-h-[36px] p-2 text-gray-400 hover:text-red-400 hover:bg-red-950/30 rounded-xl transition-colors"
                               title="Eliminar servicio"
                             >
@@ -848,9 +884,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     type="number"
                     required
                     min={1}
+                    step="any"
+                    inputMode="numeric"
                     placeholder="Precio MXN"
                     value={newServicePrice}
-                    onChange={(e) => setNewServicePrice(Number(e.target.value))}
+                    onChange={(e) => setNewServicePrice(e.target.value)}
                     className="w-full min-h-[48px] px-3.5 py-2.5 bg-[#12161D] border border-[#1F2937] focus:border-[#76C81C] rounded-2xl text-white outline-none text-base sm:text-xs"
                   />
                 </div>
@@ -881,9 +919,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
               <button
                 type="submit"
-                className="w-full min-h-[44px] py-2 px-4 rounded-xl font-bold text-black bg-[#76C81C] hover:bg-[#8CE026] text-xs transition-all"
+                disabled={isSavingService}
+                className="w-full min-h-[44px] py-2 px-4 rounded-xl font-bold text-black bg-[#76C81C] hover:bg-[#8CE026] text-xs transition-all disabled:opacity-50"
               >
-                + Guardar Servicio en Catálogo
+                {isSavingService ? 'Guardando...' : '+ Guardar Servicio en Catálogo'}
               </button>
             </form>
           </div>

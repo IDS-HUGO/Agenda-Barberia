@@ -1,5 +1,5 @@
-import { useState, useEffect } from 'react';
-import { doc, setDoc, onSnapshot } from 'firebase/firestore';
+import { useState, useEffect, useRef } from 'react';
+import { doc, setDoc, onSnapshot, getDocFromServer } from 'firebase/firestore';
 import { db, isFirebaseConfigured } from '../infrastructure/firebase';
 import { localDB, seedLocalDatabaseIfNeeded } from '../infrastructure/appointmentRepository';
 import {
@@ -20,6 +20,10 @@ function normalizeNameKey(name: string): string {
     .toLowerCase()
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '');
+}
+
+function stripUndefined<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T;
 }
 
 function hydrateBarbers(rawBarbers: Barber[]): { barbers: Barber[]; hydratedPhones: boolean } {
@@ -49,14 +53,30 @@ export function useShopSettings() {
   const [services, setServices] = useState<ServiceItem[]>(DEFAULT_SERVICES);
   const [isLoading, setIsLoading] = useState(true);
 
+  const configRef = useRef<ShopConfig>(DEFAULT_SHOP_CONFIG);
+  const servicesRef = useRef<ServiceItem[]>(DEFAULT_SERVICES);
+  const seededConfigRef = useRef(false);
+  const seededServicesRef = useRef(false);
+
+  const applyConfig = (next: ShopConfig) => {
+    configRef.current = next;
+    setConfig(next);
+  };
+
+  const applyServices = (next: ServiceItem[]) => {
+    servicesRef.current = next;
+    setServices(next);
+  };
+
   useEffect(() => {
     let unsubscribeConfig: (() => void) | undefined;
     let unsubscribeServices: (() => void) | undefined;
 
     const init = async () => {
       if (isFirebaseConfigured && db) {
-        const configDocRef = doc(db, 'settings', 'shop_config');
-        const servicesDocRef = doc(db, 'settings', 'services');
+        const firestoreDb = db;
+        const configDocRef = doc(firestoreDb, 'settings', 'shop_config');
+        const servicesDocRef = doc(firestoreDb, 'settings', 'services');
 
         unsubscribeConfig = onSnapshot(configDocRef, (snap) => {
           if (snap.exists()) {
@@ -74,16 +94,17 @@ export function useShopSettings() {
               : data.shopPhone;
 
             const needsInitialRepair =
-              !data.weekdayOpeningMinutes ||
-              !data.weekdayClosingMinutes ||
-              !data.sundayOpeningMinutes ||
-              !data.sundayClosingMinutes ||
-              !data.slotIntervalMinutes ||
-              hasLegacyBarbers ||
-              shouldRepairShopPhone ||
-              hydratedPhones;
+              !snap.metadata.fromCache &&
+              (!data.weekdayOpeningMinutes ||
+                !data.weekdayClosingMinutes ||
+                !data.sundayOpeningMinutes ||
+                !data.sundayClosingMinutes ||
+                !data.slotIntervalMinutes ||
+                hasLegacyBarbers ||
+                shouldRepairShopPhone ||
+                hydratedPhones);
 
-            const resolvedConfig: ShopConfig = {
+            const resolvedConfig: ShopConfig = stripUndefined({
               ...DEFAULT_SHOP_CONFIG,
               ...data,
               shopPhone: resolvedShopPhone,
@@ -93,38 +114,65 @@ export function useShopSettings() {
               sundayClosingMinutes: data.sundayClosingMinutes ?? DEFAULT_SHOP_CONFIG.sundayClosingMinutes,
               slotIntervalMinutes: data.slotIntervalMinutes ?? DEFAULT_SHOP_CONFIG.slotIntervalMinutes,
               barbers: resolvedBarbers
-            };
+            });
 
             if (needsInitialRepair) {
               setDoc(configDocRef, resolvedConfig, { merge: true }).catch((err) => {
                 console.warn('[useShopSettings] No se pudo guardar config reparada en Firestore:', err);
               });
             }
-            setConfig(resolvedConfig);
+            applyConfig(resolvedConfig);
           } else {
-            setDoc(configDocRef, DEFAULT_SHOP_CONFIG).catch((err) => {
-              console.warn('[useShopSettings] No se pudo inicializar config en Firestore:', err);
-            });
-            setConfig(DEFAULT_SHOP_CONFIG);
+            applyConfig(DEFAULT_SHOP_CONFIG);
+            if (!snap.metadata.fromCache && !seededConfigRef.current) {
+              seededConfigRef.current = true;
+              getDocFromServer(configDocRef)
+                .then((serverSnap) => {
+                  if (!serverSnap.exists()) {
+                    return setDoc(configDocRef, stripUndefined(DEFAULT_SHOP_CONFIG));
+                  }
+                })
+                .catch((err) => {
+                  console.warn('[useShopSettings] No se pudo verificar/inicializar config en Firestore:', err);
+                });
+            }
           }
         }, (err) => {
-          console.warn('[useShopSettings] Error en snapshot de config, usando DEFAULT_SHOP_CONFIG:', err);
-          setConfig(DEFAULT_SHOP_CONFIG);
+          console.warn('[useShopSettings] Error en snapshot de config:', err);
         });
 
         unsubscribeServices = onSnapshot(servicesDocRef, (snap) => {
-          if (snap.exists() && Array.isArray(snap.data().items) && snap.data().items.length > 0) {
-            setServices(snap.data().items as ServiceItem[]);
-          } else {
-            setServices(DEFAULT_SERVICES);
-            setDoc(servicesDocRef, { items: DEFAULT_SERVICES }).catch((err) => {
-              console.warn('[useShopSettings] No se pudo inicializar DEFAULT_SERVICES en Firestore:', err);
-            });
+          const rawItems = snap.exists() ? snap.data()?.items : undefined;
+          if (snap.exists() && Array.isArray(rawItems) && rawItems.length > 0) {
+            applyServices(rawItems as ServiceItem[]);
+            setIsLoading(false);
+          } else if (!snap.metadata.fromCache) {
+            if (!seededServicesRef.current) {
+              seededServicesRef.current = true;
+              getDocFromServer(servicesDocRef)
+                .then((serverSnap) => {
+                  const serverItems = serverSnap.exists() ? serverSnap.data()?.items : undefined;
+                  if (serverSnap.exists() && Array.isArray(serverItems) && serverItems.length > 0) {
+                    applyServices(serverItems as ServiceItem[]);
+                  } else if (!serverSnap.exists()) {
+                    applyServices(DEFAULT_SERVICES);
+                    return setDoc(servicesDocRef, { items: stripUndefined(DEFAULT_SERVICES) });
+                  }
+                })
+                .catch((err) => {
+                  console.warn('[useShopSettings] No se pudo verificar/inicializar servicios en Firestore:', err);
+                })
+                .finally(() => {
+                  setIsLoading(false);
+                });
+            } else {
+              setIsLoading(false);
+            }
           }
-          setIsLoading(false);
+          // Si viene de caché vacío (fromCache: true y !snap.exists()), esperar al servidor
+          // sin sobrescribir Firestore ni apagar isLoading antes de tiempo.
         }, (err) => {
-          console.warn('[useShopSettings] Error en snapshot de servicios, usando DEFAULT_SERVICES:', err);
-          setServices(DEFAULT_SERVICES);
+          console.warn('[useShopSettings] Error en snapshot de servicios:', err);
           setIsLoading(false);
         });
 
@@ -145,7 +193,7 @@ export function useShopSettings() {
           ? DEFAULT_SHOP_CONFIG.shopPhone
           : localCfg.value.shopPhone;
 
-        setConfig({
+        applyConfig({
           ...DEFAULT_SHOP_CONFIG,
           ...localCfg.value,
           shopPhone: resolvedLocalPhone,
@@ -159,10 +207,10 @@ export function useShopSettings() {
       }
       const localServices = await localDB.services.toArray();
       if (localServices.length > 0) {
-        setServices(localServices);
+        applyServices(localServices);
       } else {
         await localDB.services.bulkAdd(DEFAULT_SERVICES);
-        setServices(DEFAULT_SERVICES);
+        applyServices(DEFAULT_SERVICES);
       }
       setIsLoading(false);
     };
@@ -176,15 +224,21 @@ export function useShopSettings() {
   }, []);
 
   const updateConfig = async (newConfig: Partial<ShopConfig>) => {
-    const updated = { ...config, ...newConfig };
-    setConfig(updated);
+    const previous = configRef.current;
+    const updated = stripUndefined({ ...previous, ...newConfig });
+    applyConfig(updated);
 
-    if (isFirebaseConfigured && db) {
-      await setDoc(doc(db, 'settings', 'shop_config'), updated, { merge: true });
-      return;
+    try {
+      if (isFirebaseConfigured && db) {
+        await setDoc(doc(db, 'settings', 'shop_config'), updated, { merge: true });
+        return;
+      }
+
+      await localDB.settings.put({ key: 'shop_config', value: updated });
+    } catch (err) {
+      applyConfig(previous);
+      throw err;
     }
-
-    await localDB.settings.put({ key: 'shop_config', value: updated });
   };
 
   const updateBarbers = async (barbers: Barber[]) => {
@@ -192,7 +246,9 @@ export function useShopSettings() {
   };
 
   const toggleBarberActive = async (barberId: string) => {
-    const currentBarbers = config.barbers && config.barbers.length > 0 ? config.barbers : DEFAULT_BARBERS;
+    const currentBarbers = configRef.current.barbers && configRef.current.barbers.length > 0
+      ? configRef.current.barbers
+      : DEFAULT_BARBERS;
     const updated = currentBarbers.map((b) =>
       b.id === barberId ? { ...b, isActive: !b.isActive } : b
     );
@@ -200,7 +256,9 @@ export function useShopSettings() {
   };
 
   const addBarber = async (name: string, color?: string, phone?: string) => {
-    const currentBarbers = config.barbers && config.barbers.length > 0 ? config.barbers : DEFAULT_BARBERS;
+    const currentBarbers = configRef.current.barbers && configRef.current.barbers.length > 0
+      ? configRef.current.barbers
+      : DEFAULT_BARBERS;
     const colors = ['#76C81C', '#38BDF8', '#F59E0B', '#EC4899', '#A855F7', '#10B981', '#06B6D4'];
     const newColor = color || colors[currentBarbers.length % colors.length];
     const cleanPhone = phone ? extractMexicanTenDigits(phone) : '';
@@ -217,7 +275,9 @@ export function useShopSettings() {
   };
 
   const updateBarberWorkDays = async (barberId: string, workDays: number[]) => {
-    const currentBarbers = config.barbers && config.barbers.length > 0 ? config.barbers : DEFAULT_BARBERS;
+    const currentBarbers = configRef.current.barbers && configRef.current.barbers.length > 0
+      ? configRef.current.barbers
+      : DEFAULT_BARBERS;
     const updated = currentBarbers.map((b) =>
       b.id === barberId ? { ...b, workDays } : b
     );
@@ -225,21 +285,30 @@ export function useShopSettings() {
   };
 
   const deleteBarber = async (barberId: string) => {
-    const currentBarbers = config.barbers && config.barbers.length > 0 ? config.barbers : DEFAULT_BARBERS;
+    const currentBarbers = configRef.current.barbers && configRef.current.barbers.length > 0
+      ? configRef.current.barbers
+      : DEFAULT_BARBERS;
     const updated = currentBarbers.filter((b) => b.id !== barberId);
     await updateBarbers(updated);
   };
 
   const saveServices = async (updatedServices: ServiceItem[]) => {
-    setServices(updatedServices);
+    const previous = servicesRef.current;
+    const cleanServices = stripUndefined(updatedServices);
+    applyServices(cleanServices);
 
-    if (isFirebaseConfigured && db) {
-      await setDoc(doc(db, 'settings', 'services'), { items: updatedServices });
-      return;
+    try {
+      if (isFirebaseConfigured && db) {
+        await setDoc(doc(db, 'settings', 'services'), { items: cleanServices });
+        return;
+      }
+
+      await localDB.services.clear();
+      await localDB.services.bulkPut(cleanServices);
+    } catch (err) {
+      applyServices(previous);
+      throw err;
     }
-
-    await localDB.services.clear();
-    await localDB.services.bulkPut(updatedServices);
   };
 
   const addService = async (service: Omit<ServiceItem, 'id'>) => {
@@ -247,17 +316,17 @@ export function useShopSettings() {
       ...service,
       id: `srv_${Date.now()}`
     };
-    const updated = [...services, newService];
+    const updated = [...servicesRef.current, newService];
     await saveServices(updated);
   };
 
   const updateService = async (id: string, updates: Partial<ServiceItem>) => {
-    const updated = services.map((s) => (s.id === id ? { ...s, ...updates } : s));
+    const updated = servicesRef.current.map((s) => (s.id === id ? { ...s, ...updates } : s));
     await saveServices(updated);
   };
 
   const deleteService = async (id: string) => {
-    const updated = services.filter((s) => s.id !== id);
+    const updated = servicesRef.current.filter((s) => s.id !== id);
     await saveServices(updated);
   };
 

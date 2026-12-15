@@ -53,7 +53,6 @@ export const ClientBookingPage: React.FC = () => {
 
   // Hook del cliente
   const activeServices = services.filter((s) => s.isActive);
-  const defaultService = activeServices[0];
   const activeBarbers = (config.barbers || []).filter((b) => b.isActive);
   const activeBarbersCount = activeBarbers.length;
 
@@ -67,7 +66,25 @@ export const ClientBookingPage: React.FC = () => {
     slots,
     isLoading: isLoadingSlots,
     confirmBooking
-  } = useClientBooking(config, defaultService);
+  } = useClientBooking(config);
+
+  // Mantener sincronizado el servicio seleccionado con los precios/datos más recientes de Firestore
+  const selectedServiceId = selectedService?.id;
+  const latestMatchingService = selectedServiceId
+    ? activeServices.find((s) => s.id === selectedServiceId)
+    : undefined;
+  React.useEffect(() => {
+    if (
+      latestMatchingService &&
+      selectedService &&
+      (latestMatchingService.price !== selectedService.price ||
+        latestMatchingService.name !== selectedService.name ||
+        latestMatchingService.durationMinutes !== selectedService.durationMinutes ||
+        latestMatchingService.description !== selectedService.description)
+    ) {
+      setSelectedService(latestMatchingService);
+    }
+  }, [latestMatchingService, selectedService, setSelectedService]);
 
   const workingBarbersForDate = activeBarbers.filter((b) => isBarberWorkingOnDate(b, selectedDate));
   const workingBarbersCount = workingBarbersForDate.length;
@@ -270,6 +287,12 @@ export const ClientBookingPage: React.FC = () => {
               <span className="text-xs text-[#94A3B8]">Paso 1 de 3</span>
             </div>
 
+            {isLoadingSettings ? (
+              <div className="py-12 text-center text-[#94A3B8]">
+                <div className="inline-block w-8 h-8 border-2 border-[#76C81C] border-t-transparent rounded-full animate-spin mb-3" />
+                <p className="text-sm">Cargando servicios y precios actualizados...</p>
+              </div>
+            ) : (
             <div className="grid gap-3.5 sm:grid-cols-2">
               {activeServices.map((service) => {
                 const isSelected = selectedService?.id === service.id;
@@ -319,6 +342,7 @@ export const ClientBookingPage: React.FC = () => {
                 );
               })}
             </div>
+            )}
           </div>
         )}
 
